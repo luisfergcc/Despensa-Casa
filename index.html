@@ -3,24 +3,293 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Menú Casa</title>
-<meta name="theme-color" content="#1f7a4d">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Controla lo que tienes en casa, lo que caduca y lo que hay que comprar. Funciona sin conexión y tus datos se quedan en tu dispositivo.">
+<meta name="theme-color" content="#2a6a4d" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161410" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Menú Casa">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Despensa">
+<title>Despensa de casa</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="app.css">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="icon" href="./icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<main id="main" aria-live="polite"></main>
-<nav id="tabs" aria-label="Secciones"></nav>
-<dialog id="dlg"></dialog>
-<div id="cook" hidden></div>
-<div id="toast" role="status" hidden></div>
-<noscript>Esta app necesita JavaScript.</noscript>
+<a class="skip" href="#main">Saltar al contenido</a>
+
+<header class="appbar">
+  <div class="appbar-in">
+    <div class="brand">
+      <img src="./icon.svg" alt="" width="34" height="34">
+      <div>
+        <h1>Despensa</h1>
+        <p class="sub" id="summary"></p>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" id="theme-btn" aria-label="Cambiar tema"></button>
+  </div>
+</header>
+
+<main id="main" class="wrap" tabindex="-1">
+  <p class="status" id="status" aria-live="polite"></p>
+  <div id="alert-banner"></div>
+
+  <!-- ─────────── DESPENSA ─────────── -->
+  <section class="view" id="view-pantry" data-view="pantry" aria-labelledby="tab-pantry">
+    <form class="card add" id="add-form" novalidate aria-label="Añadir producto">
+      <div class="row name">
+        <label class="f" for="add-name"><span>Producto</span>
+          <input id="add-name" type="text" list="known-products" autocomplete="off" autocapitalize="sentences" enterkeyhint="done" maxlength="150" placeholder="Por ejemplo, arroz">
+        </label>
+        <button type="submit" class="btn primary" id="add-btn" data-icon="plus">Añadir</button>
+      </div>
+      <div class="row three">
+        <label class="f" for="add-qty"><span>Cantidad</span>
+          <input id="add-qty" type="text" inputmode="decimal" autocomplete="off" value="1">
+        </label>
+        <label class="f" for="add-unit"><span>Unidad</span>
+          <select id="add-unit"></select>
+        </label>
+        <label class="f" for="add-loc"><span>Dónde</span>
+          <select id="add-loc"></select>
+        </label>
+      </div>
+      <label class="f" for="add-cat"><span>Categoría</span>
+        <select id="add-cat"></select>
+      </label>
+      <p class="hint" id="add-guess" aria-live="polite"></p>
+      <details class="more-opts" id="add-more">
+        <summary data-icon="chev">Más datos (opcional)</summary>
+        <div class="row two">
+          <label class="f" for="add-exp"><span>Caducidad</span>
+            <input id="add-exp" type="date">
+          </label>
+          <label class="f" for="add-min"><span>Stock mínimo</span>
+            <input id="add-min" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej. 2">
+          </label>
+        </div>
+        <div class="row two">
+          <label class="f" for="add-price"><span>Precio por unidad (€)</span>
+            <input id="add-price" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej. 1,20">
+          </label>
+          <label class="f" for="add-note"><span>Nota</span>
+            <input id="add-note" type="text" autocomplete="off" maxlength="120" placeholder="Marca, tienda…">
+          </label>
+        </div>
+        <p class="hint">Con <strong>stock mínimo</strong>, el producto aparece como sugerencia en la lista de la compra cuando bajes de esa cantidad.</p>
+      </details>
+      <p class="err" id="add-error" role="alert" hidden></p>
+    </form>
+    <datalist id="known-products"></datalist>
+
+    <div class="toolbar">
+      <div class="search">
+        <label class="sr" for="search">Buscar producto</label>
+        <span class="lead" data-icon="search"></span>
+        <input id="search" type="search" autocomplete="off" placeholder="Buscar en la despensa  ( / )" enterkeyhint="search">
+        <button type="button" class="icon-btn clear" id="search-clear" aria-label="Borrar búsqueda" data-icon="x" hidden></button>
+      </div>
+      <label class="sort"><span class="sr">Ordenar por</span>
+        <select id="sort">
+          <option value="name">A–Z</option>
+          <option value="exp">Caducidad</option>
+          <option value="qty">Cantidad</option>
+          <option value="recent">Recientes</option>
+        </select>
+      </label>
+    </div>
+    <div class="filters" id="filters" role="group" aria-label="Filtros"></div>
+    <p id="search-info" class="hint" aria-live="polite"></p>
+    <div id="pantry-list"></div>
+  </section>
+
+  <!-- ─────────── COMPRA ─────────── -->
+  <section class="view" id="view-shop" data-view="shop" aria-labelledby="tab-shop" hidden>
+    <form class="card add" id="shop-form" novalidate aria-label="Añadir a la lista de la compra">
+      <div class="row name">
+        <label class="f" for="shop-name"><span>Añadir a la compra</span>
+          <input id="shop-name" type="text" list="known-products" autocomplete="off" autocapitalize="sentences" enterkeyhint="done" maxlength="150" placeholder="Por ejemplo, leche">
+        </label>
+        <button type="submit" class="btn primary" data-icon="plus">Añadir</button>
+      </div>
+      <div class="row two">
+        <label class="f" for="shop-qty"><span>Cantidad</span>
+          <input id="shop-qty" type="text" inputmode="decimal" autocomplete="off" value="1">
+        </label>
+        <label class="f" for="shop-unit"><span>Unidad</span>
+          <select id="shop-unit"></select>
+        </label>
+      </div>
+      <p class="err" id="shop-error" role="alert" hidden></p>
+    </form>
+    <div id="shop-list"></div>
+  </section>
+
+  <!-- ─────────── CADUCIDADES ─────────── -->
+  <section class="view" id="view-exp" data-view="exp" aria-labelledby="tab-exp" hidden>
+    <div id="exp-list"></div>
+  </section>
+
+  <!-- ─────────── MÁS ─────────── -->
+  <section class="view" id="view-more" data-view="more" aria-labelledby="tab-more" hidden>
+    <div id="stats"></div>
+
+    <div class="card panel">
+      <h2>Compartir</h2>
+      <p class="hint">Crea un enlace con toda tu despensa para pasarla a otro móvil o a alguien de casa. Quien lo abra podrá importarla. Los datos van dentro del propio enlace, no se suben a ningún servidor.</p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="share-link" data-icon="share">Compartir despensa</button>
+        <button type="button" class="btn" id="share-shop" data-icon="cart">Enviar lista de la compra</button>
+      </div>
+      <p class="hint" id="share-msg" role="status"></p>
+    </div>
+
+    <div class="card panel">
+      <h2>Copia de seguridad</h2>
+      <p class="hint">Tus datos se guardan solo en este navegador. Descarga una copia de vez en cuando. También puedes importar copias de la versión anterior (el artefacto «Despensa de casa»).</p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="bk-download" data-icon="download">Descargar copia (JSON)</button>
+        <button type="button" class="btn" id="bk-csv" data-icon="table">Exportar a Excel (CSV)</button>
+        <label class="btn file-btn" for="bk-file"><span data-icon="upload"></span>Importar copia…
+          <input id="bk-file" type="file" accept=".json,application/json,text/plain">
+        </label>
+      </div>
+      <details class="more-opts">
+        <summary data-icon="chev">Pegar copia como texto</summary>
+        <label class="f" for="bk-text"><span>Contenido de la copia</span>
+          <textarea id="bk-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+        </label>
+        <div class="actions"><button type="button" class="btn" id="bk-import">Importar texto</button></div>
+      </details>
+      <p id="bk-msg" role="status"></p>
+    </div>
+
+    <div class="card panel">
+      <h2>Categorías</h2>
+      <p class="hint">Renombra, ordena o elimina categorías. Al eliminar una, sus productos pasan a «Otros».</p>
+      <ul class="cat-admin" id="cat-admin"></ul>
+      <form class="inline-form" id="newcat-form" novalidate>
+        <label class="sr" for="newcat-name">Nombre de la nueva categoría</label>
+        <input id="newcat-name" type="text" maxlength="50" autocomplete="off" placeholder="Nueva categoría">
+        <button type="submit" class="btn" data-icon="plus">Crear</button>
+        <p class="err" id="newcat-error" role="alert" hidden></p>
+      </form>
+    </div>
+
+    <div class="card panel">
+      <h2>Ajustes</h2>
+      <div class="row two">
+        <label class="f" for="set-theme"><span>Tema</span>
+          <select id="set-theme">
+            <option value="auto">Automático</option>
+            <option value="light">Claro</option>
+            <option value="dark">Oscuro</option>
+          </select>
+        </label>
+        <label class="f" for="set-days"><span>Avisar de caducidad con</span>
+          <select id="set-days">
+            <option value="3">3 días</option>
+            <option value="5">5 días</option>
+            <option value="7">7 días</option>
+            <option value="10">10 días</option>
+            <option value="14">14 días</option>
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="load-demo" data-icon="sparkle">Cargar ejemplo</button>
+        <button type="button" class="btn danger" id="wipe" data-icon="trash">Borrar todo</button>
+      </div>
+    </div>
+
+    <div class="card panel">
+      <h2>Instalar como app</h2>
+      <p class="hint"><strong>iPhone (Safari):</strong> botón Compartir → «Añadir a pantalla de inicio».<br>
+      <strong>Android (Chrome):</strong> menú ⋮ → «Instalar aplicación».<br>
+      <strong>Mac/PC (Chrome o Edge):</strong> icono de instalar en la barra de direcciones. En Safari para Mac: Archivo → «Añadir al Dock».</p>
+      <button type="button" class="btn primary" id="install-btn" data-icon="download" hidden>Instalar ahora</button>
+      <p class="hint small">Atajos de teclado: <kbd>/</kbd> buscar · <kbd>N</kbd> nuevo producto · <kbd>1</kbd>–<kbd>4</kbd> cambiar de pestaña · <kbd>Esc</kbd> cerrar.</p>
+      <p class="hint small" id="version"></p>
+    </div>
+  </section>
+
+  <noscript><p class="card panel">Esta página necesita JavaScript para funcionar.</p></noscript>
+</main>
+
+<nav class="tabs" aria-label="Secciones">
+  <div class="tabs-in" role="tablist">
+    <button type="button" role="tab" id="tab-pantry" data-tab="pantry" aria-controls="view-pantry" aria-selected="true"><span data-icon="box"></span><span class="t">Despensa</span></button>
+    <button type="button" role="tab" id="tab-shop" data-tab="shop" aria-controls="view-shop" aria-selected="false"><span data-icon="cart"></span><span class="t">Compra</span><span class="badge" id="badge-shop" hidden></span></button>
+    <button type="button" role="tab" id="tab-exp" data-tab="exp" aria-controls="view-exp" aria-selected="false"><span data-icon="clock"></span><span class="t">Caducidad</span><span class="badge warn" id="badge-exp" hidden></span></button>
+    <button type="button" role="tab" id="tab-more" data-tab="more" aria-controls="view-more" aria-selected="false"><span data-icon="chart"></span><span class="t">Más</span></button>
+  </div>
+</nav>
+
+<div class="toasts" id="toasts" role="status"></div>
+<div class="sr" id="sr" aria-live="polite"></div>
+
+<!-- Editar producto -->
+<dialog id="item-dlg" aria-labelledby="item-dlg-title">
+  <form class="dlg" id="item-form" method="dialog" novalidate>
+    <div class="dlg-head">
+      <h2 id="item-dlg-title">Editar producto</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Cerrar" data-icon="x"></button>
+    </div>
+    <label class="f" for="e-name"><span>Nombre</span>
+      <input id="e-name" name="pname" type="text" maxlength="150" autocomplete="off" autocapitalize="sentences">
+    </label>
+    <div class="row three">
+      <label class="f" for="e-qty"><span>Cantidad</span>
+        <input id="e-qty" name="qty" type="text" inputmode="decimal" autocomplete="off">
+      </label>
+      <label class="f" for="e-unit"><span>Unidad</span>
+        <select id="e-unit" name="unit"></select>
+      </label>
+      <label class="f" for="e-loc"><span>Dónde</span>
+        <select id="e-loc" name="loc"></select>
+      </label>
+    </div>
+    <label class="f" for="e-cat"><span>Categoría</span>
+      <select id="e-cat" name="cat"></select>
+    </label>
+    <div class="row two">
+      <label class="f" for="e-exp"><span>Caducidad</span>
+        <input id="e-exp" name="exp" type="date">
+      </label>
+      <label class="f" for="e-min"><span>Stock mínimo</span>
+        <input id="e-min" name="min" type="text" inputmode="decimal" autocomplete="off" placeholder="Sin mínimo">
+      </label>
+    </div>
+    <div class="row two">
+      <label class="f" for="e-price"><span>Precio por unidad (€)</span>
+        <input id="e-price" name="price" type="text" inputmode="decimal" autocomplete="off" placeholder="Opcional">
+      </label>
+      <label class="f" for="e-note"><span>Nota</span>
+        <input id="e-note" name="note" type="text" maxlength="120" autocomplete="off" placeholder="Opcional">
+      </label>
+    </div>
+    <p class="err" id="e-error" role="alert" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn primary" value="save">Guardar</button>
+      <button type="button" class="btn" data-close>Cancelar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Confirmación genérica -->
+<dialog id="confirm-dlg" aria-labelledby="confirm-title">
+  <div class="dlg">
+    <h2 id="confirm-title"></h2>
+    <p class="hint" id="confirm-text"></p>
+    <div class="form-actions" id="confirm-actions"></div>
+  </div>
+</dialog>
+
+<script src="productos.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
