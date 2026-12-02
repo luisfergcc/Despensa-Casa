@@ -36,17 +36,16 @@ Tus datos se guardan solo en tu dispositivo: no hay servidor, ni cuentas, ni pub
 
 ## Despensa compartida (sincronizada)
 
-Varias personas pueden llevar **la misma despensa**: lo que uno añade, gasta o compra le aparece al otro en unos segundos (la app comprueba cambios cada 8 segundos mientras está abierta, y al volver a ella).
+Todos los que abren la app comparten **la misma despensa de casa** automáticamente: lo que uno añade, gasta o compra le aparece a los demás en unos segundos (la app comprueba cambios cada 8 segundos mientras está abierta, y al volver a ella). No hay que crear ni invitar nada.
 
-1. En **Más → Despensa compartida**, pulsa **Crear despensa compartida**.
-2. Pulsa **Invitar a alguien** y envía el enlace por WhatsApp.
-3. Quien lo abra se une a la despensa. Si tiene la app instalada en el iPhone, que abra la app, vaya a **Más** y pegue el enlace en «¿Te han invitado?».
+- El primer dispositivo que se conecta crea la despensa de casa con lo que tenga. Los siguientes la reciben; si tenían productos añadidos por ellos, se suman.
+- En **Más → Despensa compartida** se puede dejar de compartir en un dispositivo, volver a conectarlo o crear otra despensa aparte e invitar a alguien con un enlace.
 
 Detalles técnicos:
 - Los datos se guardan en Supabase (proyecto `nutriluisfer`, tabla `despensa_hogares`). La tabla no se puede leer directamente: solo con las funciones `despensa_leer`, `despensa_rev`, `despensa_crear` y `despensa_guardar`, que exigen el código secreto de cada despensa.
 - La clave que aparece en `app.js` es la «publishable», pensada para ir en el navegador; no da acceso a nada más del proyecto.
 - Sin conexión la app sigue funcionando y envía los cambios al volver. Si dos personas cambian cosas a la vez, se juntan: gana el cambio más reciente de cada producto.
-- Cualquiera con el enlace de invitación puede ver y cambiar esa despensa: compártelo solo con quien quieras.
+- Cualquiera que abra la app puede ver y cambiar la despensa de casa: comparte el enlace de la app solo con quien quieras.
 
 ## Publicarla gratis en GitHub Pages
 

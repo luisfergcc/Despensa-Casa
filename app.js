@@ -6,7 +6,7 @@
 'use strict';
 
 /* ───────── Constantes ───────── */
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const UNITS = ['unidades', 'paquetes', 'latas', 'botellas', 'bricks', 'botes', 'kg', 'g', 'l', 'ml'];
 const SINGULAR = { unidades: 'unidad', paquetes: 'paquete', latas: 'lata', botellas: 'botella', bricks: 'brick', botes: 'bote' };
 const STEP = { kg: 0.5, l: 0.5, g: 100, ml: 100 };
@@ -21,6 +21,8 @@ const LS_KEY = 'despensa.v2', LS_UI = 'despensa.ui', LS_SYNC = 'despensa.hogar';
 const SB_URL = 'https://tbianqrdhrcorrefjtor.supabase.co';
 const SB_KEY = 'sb_publishable_3NJpk7JxGRx03PRx2YK6Hw_S_ETd1zM';
 const POLL_MS = 8000, TOMB_DAYS = 60;
+/* Despensa común de casa: todos los que abren la app se conectan a ella automáticamente. */
+const HOGAR = 'casa-luisfergcc-despensa-casa', LS_NOAUTO = 'despensa.noauto';
 const MAX_NAME = 150, MAX_CAT = 50, MAX_NOTE = 120, MAX_QTY = 1000000, MAX_PRICE = 100000, MAX_KNOWN = 500;
 
 /* ───────── Utilidades ───────── */
@@ -562,6 +564,7 @@ async function joinShared(code) {
     if (!choice) return;
   }
   const local = sanitize(clone(state));
+  try { localStorage.removeItem(LS_NOAUTO); } catch (e) { /* nada */ }
   sync.code = code; sync.dirty = false;
   applyRemote(full.data, full.rev, false);
   if (choice === 'merge' && local) { mergeIn(local); commit(); }
@@ -574,8 +577,38 @@ async function leaveShared() {
   if (sync.dirty) await push();
   clearTimeout(sync.timer);
   sync.code = ''; sync.rev = 0; sync.dirty = false; sync.err = ''; saveSync();
+  try { localStorage.setItem(LS_NOAUTO, '1'); } catch (e) { /* nada */ }
   render();
   toast('Este dispositivo ya no comparte la despensa.');
+}
+/* Conecta sola la app a la despensa común (si no existe, la crea con lo que haya aquí). */
+async function autoJoin(firstRun) {
+  let noauto = false;
+  try { noauto = localStorage.getItem(LS_NOAUTO) === '1'; } catch (e) { /* nada */ }
+  if (sync.code || noauto || !store.ok) return;
+  let full;
+  try {
+    full = await rpc('despensa_leer', { p_id: HOGAR });
+    if (!full) {
+      try {
+        await rpc('despensa_crear', { p_id: HOGAR, p_data: docOf() });
+        sync.code = HOGAR; sync.rev = 1; sync.dirty = false; sync.last = Date.now(); sync.err = ''; saveSync();
+        render(); toast('Despensa de casa conectada: los cambios se comparten con todos.');
+        return;
+      } catch (e) { full = await rpc('despensa_leer', { p_id: HOGAR }); } // otro la creó a la vez
+    }
+  } catch (e) { setTimeout(() => autoJoin(false), 30000); return; } // sin conexión: se reintenta
+  if (!full || !full.data || sync.code) return;
+  // Lo que este dispositivo tenía y había tocado el usuario se añade a la despensa común
+  const local = sanitize(clone(state));
+  sync.code = HOGAR; sync.dirty = false;
+  applyRemote(full.data, full.rev, false);
+  if (local && !firstRun) {
+    local.items = local.items.filter(i => i.upd > 0);
+    local.shopping = local.shopping.filter(x => x.upd > 0);
+    if (local.items.length || local.shopping.length) { mergeIn(local); commit(); }
+  }
+  toast('Despensa de casa conectada: ' + state.items.length + ' ' + plural(state.items.length, 'producto', 'productos') + '. Los cambios se comparten con todos.');
 }
 function ago(t) {
   const s = Math.round((Date.now() - t) / 1000);
@@ -1069,15 +1102,19 @@ function renderSyncPanel() {
   if (!sync.code) {
     frag.append(
       el('p', { class: 'hint', text: 'Comparte la misma despensa con tu familia: lo que uno añade, gasta o compra le aparece al otro en unos segundos. Se guarda en internet con un código secreto; sin tu enlace nadie puede verla.' }),
-      el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn primary', dataset: { act: 'sync-create', fk: 'sync-create' } }, icon('share'), 'Crear despensa compartida')),
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn primary', dataset: { act: 'sync-home', fk: 'sync-home' } }, icon('box'), 'Conectar a la despensa de casa'),
+        el('button', { type: 'button', class: 'btn', dataset: { act: 'sync-create', fk: 'sync-create' } }, icon('share'), 'Crear otra despensa aparte')),
       el('form', { class: 'inline-form', id: 'join-form', novalidate: true },
         el('label', { class: 'f', for: 'join-code', style: 'flex-basis:100%' }, el('span', { text: '¿Te han invitado? Pega aquí el enlace o el código' })),
         el('input', { id: 'join-code', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://… o casa-…', dataset: { fk: 'join-code' } }),
         el('button', { type: 'submit', class: 'btn', dataset: { fk: 'join-btn' } }, 'Unirme')));
   } else {
     frag.append(
-      el('p', { class: 'hint', text: 'Este dispositivo está conectado a una despensa compartida. Los cambios se envían solos y los de los demás llegan en unos segundos.' }),
-      el('p', { class: 'hint small', text: 'Código: ' + sync.code }),
+      el('p', { class: 'hint', text: sync.code === HOGAR
+        ? 'Conectada a la despensa de casa. Todo el que abre esta app ve y cambia la misma despensa: lo que añadas, gastes o compres les aparece a los demás en unos segundos.'
+        : 'Este dispositivo está conectado a una despensa compartida. Los cambios se envían solos y los de los demás llegan en unos segundos.' }),
+      el('p', { class: 'hint small', text: (sync.last ? 'Última sincronización: ' + ago(sync.last) + ' · ' : '') + 'Código: ' + sync.code }),
       el('div', { class: 'actions' },
         el('button', { type: 'button', class: 'btn primary', dataset: { act: 'sync-invite', fk: 'sync-invite' } }, icon('share'), 'Invitar a alguien'),
         el('button', { type: 'button', class: 'btn', dataset: { act: 'sync-now', fk: 'sync-now' } }, icon('clock'), 'Sincronizar ahora'),
@@ -1221,6 +1258,7 @@ document.addEventListener('click', e => {
     case 'cat-del': deleteCat(cat); break;
     // despensa compartida
     case 'sync-create': createShared(); break;
+    case 'sync-home': try { localStorage.removeItem(LS_NOAUTO); } catch (e) { /* nada */ } autoJoin(false); break;
     case 'sync-invite': shareOrCopy({ title: 'Despensa de casa', text: 'Únete a nuestra despensa compartida:', url: inviteUrl() }, 'Enlace de invitación copiado. Mándaselo por WhatsApp.'); break;
     case 'sync-now': pull(true).then(() => toast(sync.err ? 'No se pudo sincronizar.' : 'Despensa al día.')); break;
     case 'sync-leave': leaveShared(); break;
@@ -1603,6 +1641,7 @@ addCat.value = state.lastCat;
 setTab(ui.tab, false);
 snap = snapshot();
 if (sync.code) { if (sync.dirty) push(); else pull(); }
+else if (!/^#h=/i.test(location.hash)) autoJoin(firstRun);
 if (firstRun) {
   save();
   toast('Tu despensa empieza con ' + state.items.length + ' productos de casa. Cámbialos o bórralos cuando quieras.');

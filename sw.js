@@ -1,6 +1,6 @@
 /* Service worker: guarda la app en caché para que funcione sin conexión.
  * Al publicar cambios, sube el número de CACHE para que los móviles descarguen la nueva versión. */
-const CACHE = 'despensa-v2.2.0';
+const CACHE = 'despensa-v2.3.0';
 const FILES = [
   './',
   'index.html',
