@@ -139,10 +139,15 @@
     <div id="stats"></div>
 
     <div class="card panel">
-      <h2>Compartir</h2>
-      <p class="hint">Crea un enlace con toda tu despensa para pasarla a otro móvil o a alguien de casa. Quien lo abra podrá importarla. Los datos van dentro del propio enlace, no se suben a ningún servidor.</p>
+      <h2>Despensa compartida</h2>
+      <div id="sync-body" class="sync-body"></div>
+    </div>
+
+    <div class="card panel">
+      <h2>Enviar una copia</h2>
+      <p class="hint">Crea un enlace con una copia de tu despensa tal como está ahora. Quien lo abra podrá importarla, pero después cada uno sigue por su lado (para ir a la par, usa la despensa compartida).</p>
       <div class="actions">
-        <button type="button" class="btn primary" id="share-link" data-icon="share">Compartir despensa</button>
+        <button type="button" class="btn" id="share-link" data-icon="share">Enviar una copia</button>
         <button type="button" class="btn" id="share-shop" data-icon="cart">Enviar lista de la compra</button>
       </div>
       <p class="hint" id="share-msg" role="status"></p>
@@ -290,6 +295,7 @@
 </dialog>
 
 <script src="productos.js"></script>
+<script src="inicial.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

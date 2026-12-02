@@ -6,7 +6,7 @@
 'use strict';
 
 /* ───────── Constantes ───────── */
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.2.0';
 const UNITS = ['unidades', 'paquetes', 'latas', 'botellas', 'bricks', 'botes', 'kg', 'g', 'l', 'ml'];
 const SINGULAR = { unidades: 'unidad', paquetes: 'paquete', latas: 'lata', botellas: 'botella', bricks: 'brick', botes: 'bote' };
 const STEP = { kg: 0.5, l: 0.5, g: 100, ml: 100 };
@@ -15,7 +15,12 @@ const LOCS = ['Despensa', 'Nevera', 'Congelador', 'Otro'];
 const DEFAULT_CATS = ['Lácteos y huevos', 'Carnes y pescados', 'Frutas y verduras', 'Pan y bollería', 'Pasta, arroz y legumbres', 'Conservas', 'Aceites, especias y salsas', 'Desayuno y dulces', 'Bebidas', 'Congelados', 'Limpieza e higiene', 'Otros'];
 const CAT_LOC = { 'congelados': 'Congelador', 'lacteos y huevos': 'Nevera', 'carnes y pescados': 'Nevera', 'limpieza e higiene': 'Otro' };
 const DAY_OPTIONS = [3, 5, 7, 10, 14];
-const LS_KEY = 'despensa.v2', LS_UI = 'despensa.ui';
+const LS_KEY = 'despensa.v2', LS_UI = 'despensa.ui', LS_SYNC = 'despensa.hogar';
+/* Base de datos (Supabase) para la despensa compartida. La clave es pública por diseño:
+   los datos solo se leen o escriben con el código secreto de cada despensa. */
+const SB_URL = 'https://tbianqrdhrcorrefjtor.supabase.co';
+const SB_KEY = 'sb_publishable_3NJpk7JxGRx03PRx2YK6Hw_S_ETd1zM';
+const POLL_MS = 8000, TOMB_DAYS = 60;
 const MAX_NAME = 150, MAX_CAT = 50, MAX_NOTE = 120, MAX_QTY = 1000000, MAX_PRICE = 100000, MAX_KNOWN = 500;
 
 /* ───────── Utilidades ───────── */
@@ -146,7 +151,7 @@ for (const [name, v] of Object.entries(window.PRODUCTOS || {})) {
 function newState() {
   const categories = DEFAULT_CATS.map(name => ({ id: uid(), name, collapsed: false }));
   return {
-    app: 'despensa', version: 2, categories, items: [], shopping: [], known: {},
+    app: 'despensa', version: 2, categories, items: [], shopping: [], known: {}, del: {}, catUpd: 0,
     settings: { theme: 'auto', days: 7, lastBackup: 0, since: Date.now() },
     lastCat: categories[0].id, savedAt: 0
   };
@@ -168,7 +173,7 @@ function sanitize(raw) {
     if (dup) { if (c.id) idMap.set(c.id, dup.id); continue; }
     const id = okId(c.id, ids) ? c.id : uid();
     ids.add(id); if (c.id) idMap.set(c.id, id);
-    categories.push({ id, name, collapsed: !!c.collapsed });
+    categories.push({ id, name, collapsed: !!c.collapsed, upd: Number(c.upd) || 0 });
   }
   let otrosId = null;
   const otros = () => {
@@ -211,7 +216,8 @@ function sanitize(raw) {
       cat: idMap.get(s.cat) || '',
       itemId: (typeof s.itemId === 'string' && itemIds.has(s.itemId)) ? s.itemId : '',
       done: !!s.done,
-      price: round2(num(s.price, MAX_PRICE))
+      price: round2(num(s.price, MAX_PRICE)),
+      upd: Number(s.upd) || 0
     });
   }
   const known = {};
@@ -223,10 +229,14 @@ function sanitize(raw) {
       known[k] = { name, cat: clean(v.cat, MAX_CAT), unit: UNITS.includes(v.unit) ? v.unit : '', loc: LOCS.includes(v.loc) ? v.loc : '', price: round2(num(v.price, MAX_PRICE)) };
     }
   }
+  const del = {}, oldest = Date.now() - TOMB_DAYS * 86400000;
+  if (raw.del && typeof raw.del === 'object') {
+    for (const [k, v] of Object.entries(raw.del)) { const t = Number(v); if (k.length <= 40 && t > oldest) del[k] = t; }
+  }
   if (!categories.length) otros();
   const st = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
   return {
-    app: 'despensa', version: 2, categories, items, shopping, known,
+    app: 'despensa', version: 2, categories, items, shopping, known, del, catUpd: Number(raw.catUpd) || 0,
     settings: {
       theme: ['auto', 'light', 'dark'].includes(st.theme) ? st.theme : 'auto',
       days: DAY_OPTIONS.includes(Number(st.days)) ? Number(st.days) : 7,
@@ -381,7 +391,199 @@ function counts() {
 }
 
 /* ───────── Acciones: despensa ───────── */
-function commit() { render(); scheduleSave(); }
+function commit() {
+  const changed = stampChanges();
+  render(); scheduleSave();
+  if (changed) markDirty();
+}
+
+/* ───────── Marcas de cambio (para fusionar con otros dispositivos) ─────────
+ * Compara con la última foto: lo que cambia recibe la hora actual (upd) y lo que desaparece
+ * deja una «lápida» en state.del para que el borrado llegue también a los demás. */
+let snap = null;
+const keyOf = o => { const c = Object.assign({}, o); delete c.upd; delete c.collapsed; return JSON.stringify(c); };
+function snapshot() {
+  return {
+    items: new Map(state.items.map(i => [i.id, keyOf(i)])),
+    shop: new Map(state.shopping.map(x => [x.id, keyOf(x)])),
+    cats: new Map(state.categories.map(c => [c.id, keyOf(c)])),
+    order: state.categories.map(c => c.id).join(',')
+  };
+}
+function stampChanges() {
+  if (!snap) { snap = snapshot(); return false; }
+  const now = Date.now();
+  let changed = false;
+  const scan = (list, old) => {
+    const ids = new Set();
+    for (const x of list) {
+      ids.add(x.id);
+      if (old.get(x.id) !== keyOf(x)) { x.upd = now; delete state.del[x.id]; changed = true; }
+    }
+    for (const id of old.keys()) if (!ids.has(id)) { state.del[id] = now; changed = true; }
+  };
+  scan(state.items, snap.items);
+  scan(state.shopping, snap.shop);
+  const before = changed;
+  scan(state.categories, snap.cats);
+  if (changed !== before || state.categories.map(c => c.id).join(',') !== snap.order) { state.catUpd = now; changed = true; }
+  snap = snapshot();
+  return changed;
+}
+/* Junta dos versiones de la despensa: gana el cambio más reciente de cada producto. */
+function mergeDocs(a, b) {
+  const del = Object.assign({}, b.del || {});
+  for (const [k, v] of Object.entries(a.del || {})) if (!del[k] || v > del[k]) del[k] = v;
+  const pick = (la, lb) => {
+    const m = new Map();
+    for (const x of lb || []) m.set(x.id, x);
+    for (const x of la || []) { const y = m.get(x.id); if (!y || (x.upd || 0) >= (y.upd || 0)) m.set(x.id, x); }
+    return [...m.values()].filter(x => !(del[x.id] && del[x.id] >= (x.upd || 0)));
+  };
+  const cats = pick(a.categories, b.categories);
+  const first = (a.catUpd || 0) >= (b.catUpd || 0) ? a : b, second = first === a ? b : a;
+  const order = [...(first.categories || []), ...(second.categories || [])].map(c => c.id);
+  cats.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
+  return {
+    app: 'despensa', version: 2, categories: cats,
+    items: pick(a.items, b.items), shopping: pick(a.shopping, b.shopping),
+    known: Object.assign({}, b.known, a.known), del, catUpd: Math.max(a.catUpd || 0, b.catUpd || 0)
+  };
+}
+
+/* ───────── Despensa compartida (sincronización) ───────── */
+const sync = { code: '', rev: 0, dirty: false, busy: false, again: false, timer: null, last: 0, err: '' };
+function loadSync() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LS_SYNC) || 'null');
+    if (v && typeof v.code === 'string' && /^[a-z0-9-]{16,64}$/.test(v.code)) { sync.code = v.code; sync.rev = Number(v.rev) || 0; sync.dirty = !!v.dirty; }
+  } catch (e) { /* sin compartir */ }
+}
+function saveSync() {
+  try {
+    if (sync.code) localStorage.setItem(LS_SYNC, JSON.stringify({ code: sync.code, rev: sync.rev, dirty: sync.dirty }));
+    else localStorage.removeItem(LS_SYNC);
+  } catch (e) { /* nada */ }
+}
+async function rpc(fn, args) {
+  const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch(SB_URL + '/rest/v1/rpc/' + fn, {
+      method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args), signal: ctrl.signal, cache: 'no-store'
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const txt = await r.text();
+    return txt ? JSON.parse(txt) : null;
+  } finally { clearTimeout(t); }
+}
+const docOf = (s = state) => ({ app: 'despensa', version: 2, categories: s.categories, items: s.items, shopping: s.shopping, known: s.known, del: s.del, catUpd: s.catUpd || 0 });
+function markDirty() {
+  if (!sync.code) return;
+  sync.dirty = true; saveSync();
+  clearTimeout(sync.timer); sync.timer = setTimeout(push, 700);
+  renderStatus();
+}
+function applyRemote(doc, rev, dirty) {
+  const s = sanitize(Object.assign({}, doc, { settings: state.settings, lastCat: state.lastCat }));
+  if (!s) return;
+  for (const c of s.categories) { const l = findCat(c.id); c.collapsed = l ? l.collapsed : false; }
+  const changed = JSON.stringify(docOf(s)) !== JSON.stringify(docOf());
+  state = s; snap = snapshot();
+  sync.rev = rev; sync.dirty = dirty; sync.err = ''; sync.last = Date.now(); saveSync();
+  save();
+  if (changed) render(); else renderStatus();
+}
+async function push() {
+  clearTimeout(sync.timer); sync.timer = null;
+  if (!sync.code || !sync.dirty) return;
+  if (sync.busy) { sync.again = true; return; }
+  sync.busy = true; renderStatus();
+  try {
+    for (let i = 0; i < 5 && sync.dirty && sync.code; i++) {
+      sync.dirty = false; saveSync();
+      const res = await rpc('despensa_guardar', { p_id: sync.code, p_data: docOf(), p_rev: sync.rev });
+      if (res && res.ok) { sync.rev = res.rev; sync.last = Date.now(); sync.err = ''; saveSync(); continue; }
+      if (!res || res.missing) { sync.err = 'missing'; break; }
+      applyRemote(mergeDocs(docOf(), res.data), res.rev, true); // alguien guardó antes: se juntan y se reintenta
+    }
+  } catch (e) { sync.dirty = true; sync.err = 'offline'; saveSync(); }
+  finally {
+    sync.busy = false; renderStatus();
+    if (sync.again) { sync.again = false; if (sync.dirty) push(); }
+  }
+}
+async function pull(force) {
+  if (!sync.code || sync.busy) return;
+  try {
+    const rev = await rpc('despensa_rev', { p_id: sync.code });
+    if (rev == null) { sync.err = 'missing'; renderStatus(); return; }
+    sync.err = ''; sync.last = Date.now();
+    if (rev === sync.rev && !force) { renderStatus(); if (sync.dirty) push(); return; }
+    const full = await rpc('despensa_leer', { p_id: sync.code });
+    if (!full || sync.busy) return;
+    if (sync.dirty) { applyRemote(mergeDocs(docOf(), full.data), full.rev, true); push(); }
+    else applyRemote(full.data, full.rev, false);
+  } catch (e) { sync.err = 'offline'; renderStatus(); }
+}
+function newCode() {
+  const a = new Uint8Array(16), abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  crypto.getRandomValues(a);
+  return 'casa-' + Array.from(a, b => abc[b % 32]).join('');
+}
+const inviteUrl = () => location.href.split('#')[0] + '#h=' + sync.code;
+async function createShared() {
+  if (sync.code) return;
+  const code = newCode();
+  try { await rpc('despensa_crear', { p_id: code, p_data: docOf() }); }
+  catch (e) { toast('No se pudo crear la despensa compartida. Comprueba la conexión.'); return; }
+  sync.code = code; sync.rev = 1; sync.dirty = false; sync.last = Date.now(); sync.err = ''; saveSync();
+  render();
+  toast('Despensa compartida creada. Ahora invita a quien quieras.');
+}
+function parseCode(text) {
+  const t = String(text || '').trim().toLowerCase();
+  const m = /#h=([a-z0-9-]{16,64})/.exec(t) || /\b(casa-[a-z0-9]{10,59})\b/.exec(t);
+  return m ? m[1] : '';
+}
+async function joinShared(code) {
+  if (!code) { toast('Ese enlace o código no es válido.'); return; }
+  if (sync.code === code) { toast('Ya estás en esta despensa compartida.'); return; }
+  let full;
+  try { full = await rpc('despensa_leer', { p_id: code }); }
+  catch (e) { toast('No hay conexión. Inténtalo de nuevo.'); return; }
+  if (!full || !full.data) { toast('No existe ninguna despensa compartida con ese código.'); return; }
+  const n = (full.data.items || []).length, mine = state.items.length;
+  let choice = 'replace';
+  if (mine) {
+    choice = await ask('Unirte a la despensa compartida',
+      'La despensa compartida tiene ' + n + ' ' + plural(n, 'producto', 'productos') + '. ¿Qué hago con los ' + mine + ' que tienes en este dispositivo?',
+      [{ label: 'Usar solo la compartida', value: 'replace', cls: 'primary' }, { label: 'Añadir los míos a la compartida', value: 'merge' }]);
+    if (!choice) return;
+  }
+  const local = sanitize(clone(state));
+  sync.code = code; sync.dirty = false;
+  applyRemote(full.data, full.rev, false);
+  if (choice === 'merge' && local) { mergeIn(local); commit(); }
+  setTab('pantry');
+  toast('Ya estás en la despensa compartida: ' + state.items.length + ' ' + plural(state.items.length, 'producto', 'productos') + '.');
+}
+async function leaveShared() {
+  const ok = await ask('Dejar de compartir', 'Este dispositivo dejará de sincronizarse. Te quedas con una copia de lo que hay ahora; los demás siguen con la despensa compartida.', [{ label: 'Dejar de compartir', value: 'yes', cls: 'danger' }]);
+  if (!ok) return;
+  if (sync.dirty) await push();
+  clearTimeout(sync.timer);
+  sync.code = ''; sync.rev = 0; sync.dirty = false; sync.err = ''; saveSync();
+  render();
+  toast('Este dispositivo ya no comparte la despensa.');
+}
+function ago(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 10) return 'ahora mismo';
+  if (s < 60) return 'hace ' + s + ' s';
+  const m = Math.round(s / 60);
+  return m < 60 ? 'hace ' + m + ' min' : 'hace ' + Math.round(m / 60) + ' h';
+}
 
 function addItem(d) {
   const key = norm(d.name), cat = findCat(d.cat);
@@ -562,6 +764,12 @@ function renderStatus() {
   let lvl = 'ok', ic = 'check', text;
   if (!store.ok) { lvl = 'bad'; ic = 'alert'; text = 'Este navegador no permite guardar datos (¿modo privado?). Descarga una copia antes de cerrar.'; }
   else if (store.fail) { lvl = 'bad'; ic = 'alert'; text = 'No se pudo guardar el último cambio. Descarga una copia de seguridad.'; }
+  else if (sync.code) {
+    if (sync.err === 'missing') { lvl = 'bad'; ic = 'alert'; text = 'La despensa compartida ya no existe. Sal de ella en «Más».'; }
+    else if (sync.err === 'offline') { lvl = 'warn'; ic = 'alert'; text = 'Sin conexión: los cambios se guardan aquí y se enviarán al volver.'; }
+    else if (sync.busy || sync.dirty) { ic = 'clock'; text = 'Sincronizando con la despensa compartida…'; }
+    else text = 'Despensa compartida · sincronizada' + (sync.last ? ' ' + ago(sync.last) : '');
+  }
   else {
     const lb = state.settings.lastBackup, days = lb ? Math.floor((Date.now() - lb) / 86400000) : null;
     text = 'Guardado en este dispositivo';
@@ -852,8 +1060,30 @@ function renderMore(c) {
     frag.append(panel);
   }
   paint($('#stats'), frag);
+  renderSyncPanel();
   renderCatAdmin();
   $('#version').textContent = 'Despensa de casa v' + APP_VERSION + ' · Tus datos no salen de este dispositivo salvo que los compartas tú.';
+}
+function renderSyncPanel() {
+  const frag = document.createDocumentFragment();
+  if (!sync.code) {
+    frag.append(
+      el('p', { class: 'hint', text: 'Comparte la misma despensa con tu familia: lo que uno añade, gasta o compra le aparece al otro en unos segundos. Se guarda en internet con un código secreto; sin tu enlace nadie puede verla.' }),
+      el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn primary', dataset: { act: 'sync-create', fk: 'sync-create' } }, icon('share'), 'Crear despensa compartida')),
+      el('form', { class: 'inline-form', id: 'join-form', novalidate: true },
+        el('label', { class: 'f', for: 'join-code', style: 'flex-basis:100%' }, el('span', { text: '¿Te han invitado? Pega aquí el enlace o el código' })),
+        el('input', { id: 'join-code', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://… o casa-…', dataset: { fk: 'join-code' } }),
+        el('button', { type: 'submit', class: 'btn', dataset: { fk: 'join-btn' } }, 'Unirme')));
+  } else {
+    frag.append(
+      el('p', { class: 'hint', text: 'Este dispositivo está conectado a una despensa compartida. Los cambios se envían solos y los de los demás llegan en unos segundos.' }),
+      el('p', { class: 'hint small', text: 'Código: ' + sync.code }),
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn primary', dataset: { act: 'sync-invite', fk: 'sync-invite' } }, icon('share'), 'Invitar a alguien'),
+        el('button', { type: 'button', class: 'btn', dataset: { act: 'sync-now', fk: 'sync-now' } }, icon('clock'), 'Sincronizar ahora'),
+        el('button', { type: 'button', class: 'btn danger', dataset: { act: 'sync-leave', fk: 'sync-leave' } }, icon('x'), 'Dejar de compartir aquí')));
+  }
+  paint($('#sync-body'), frag);
 }
 function renderCatAdmin() {
   const box = $('#cat-admin'), frag = document.createDocumentFragment();
@@ -989,7 +1219,17 @@ document.addEventListener('click', e => {
       commit(); break;
     }
     case 'cat-del': deleteCat(cat); break;
+    // despensa compartida
+    case 'sync-create': createShared(); break;
+    case 'sync-invite': shareOrCopy({ title: 'Despensa de casa', text: 'Únete a nuestra despensa compartida:', url: inviteUrl() }, 'Enlace de invitación copiado. Mándaselo por WhatsApp.'); break;
+    case 'sync-now': pull(true).then(() => toast(sync.err ? 'No se pudo sincronizar.' : 'Despensa al día.')); break;
+    case 'sync-leave': leaveShared(); break;
   }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'join-form') return;
+  e.preventDefault();
+  joinShared(parseCode($('#join-code').value));
 });
 document.addEventListener('change', e => {
   const t = e.target;
@@ -1178,6 +1418,8 @@ function mergeIn(inc) {
   return added;
 }
 async function checkIncomingLink() {
+  const h = /^#h=([a-z0-9-]{16,64})$/i.exec(location.hash);
+  if (h) { history.replaceState(null, '', location.pathname + location.search); joinShared(h[1].toLowerCase()); return; }
   const m = /^#d=(.+)$/.exec(location.hash);
   if (!m) return;
   history.replaceState(null, '', location.pathname + location.search);
@@ -1334,22 +1576,37 @@ window.addEventListener('scroll', () => { $('.appbar').classList.toggle('scrolle
 /* Sincroniza entre pestañas abiertas del mismo navegador. */
 window.addEventListener('storage', e => {
   if (e.key !== LS_KEY || !e.newValue) return;
-  try { const s = sanitize(JSON.parse(e.newValue)); if (s) { state = s; render(); } } catch (err) { /* ignorar */ }
+  try { const s = sanitize(JSON.parse(e.newValue)); if (s) { state = s; snap = snapshot(); loadSync(); render(); } } catch (err) { /* ignorar */ }
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { if (store.timer) save(); }
-  else render(); // recalcula «caduca hoy/mañana» si la app estuvo abierta de un día para otro
+  else { render(); pull(); } // recalcula «caduca hoy/mañana» y trae cambios de los demás
 });
+window.addEventListener('online', () => { if (sync.dirty) push(); else pull(); });
+setInterval(() => { if (sync.code && document.visibilityState === 'visible') pull(); }, POLL_MS);
 window.addEventListener('pagehide', () => { if (store.timer) save(); });
 
 /* ───────── Arranque ───────── */
 hydrateIcons();
 store.ok = probeLocal();
 const cached = store.ok ? loadLocal() : null;
+let firstRun = false;
+loadSync();
 if (cached) state = cached;
+else if (window.DESPENSA_INICIAL && !sync.code && !/^#h=/i.test(location.hash)) {
+  // Primera vez en este navegador: empieza con los productos de inicial.js
+  const inc = sanitize(window.DESPENSA_INICIAL);
+  if (inc && inc.items.length) { mergeIn(inc); state.items.forEach(remember); firstRun = true; }
+}
 loadUi();
 addCat.value = state.lastCat;
 setTab(ui.tab, false);
+snap = snapshot();
+if (sync.code) { if (sync.dirty) push(); else pull(); }
+if (firstRun) {
+  save();
+  toast('Tu despensa empieza con ' + state.items.length + ' productos de casa. Cámbialos o bórralos cuando quieras.');
+}
 checkIncomingLink();
 window.addEventListener('hashchange', checkIncomingLink);
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {

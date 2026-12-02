@@ -34,6 +34,20 @@ Tus datos se guardan solo en tu dispositivo: no hay servidor, ni cuentas, ni pub
 - Tema claro, oscuro o automático y días de antelación para los avisos.
 - Atajos de teclado: `/` buscar · `N` nuevo producto · `1`–`4` pestañas · `Esc` cerrar.
 
+## Despensa compartida (sincronizada)
+
+Varias personas pueden llevar **la misma despensa**: lo que uno añade, gasta o compra le aparece al otro en unos segundos (la app comprueba cambios cada 8 segundos mientras está abierta, y al volver a ella).
+
+1. En **Más → Despensa compartida**, pulsa **Crear despensa compartida**.
+2. Pulsa **Invitar a alguien** y envía el enlace por WhatsApp.
+3. Quien lo abra se une a la despensa. Si tiene la app instalada en el iPhone, que abra la app, vaya a **Más** y pegue el enlace en «¿Te han invitado?».
+
+Detalles técnicos:
+- Los datos se guardan en Supabase (proyecto `nutriluisfer`, tabla `despensa_hogares`). La tabla no se puede leer directamente: solo con las funciones `despensa_leer`, `despensa_rev`, `despensa_crear` y `despensa_guardar`, que exigen el código secreto de cada despensa.
+- La clave que aparece en `app.js` es la «publishable», pensada para ir en el navegador; no da acceso a nada más del proyecto.
+- Sin conexión la app sigue funcionando y envía los cambios al volver. Si dos personas cambian cosas a la vez, se juntan: gana el cambio más reciente de cada producto.
+- Cualquiera con el enlace de invitación puede ver y cambiar esa despensa: compártelo solo con quien quieras.
+
 ## Publicarla gratis en GitHub Pages
 
 1. Crea una cuenta en [github.com](https://github.com) si no tienes.
@@ -71,7 +85,8 @@ Todos los archivos están en la misma carpeta, sin subcarpetas, para poder subir
 ```
 index.html             Estructura de la página
 styles.css             Estilos (claro/oscuro, móvil primero)
-app.js                 Lógica de la app
+app.js                 Lógica de la app y sincronización
+inicial.js             Productos con los que empieza la despensa la primera vez
 productos.js           Diccionario de productos para las sugerencias
 manifest.webmanifest   Datos para instalarla como app
 sw.js                  Service worker (modo sin conexión)
